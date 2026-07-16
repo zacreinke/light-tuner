@@ -1,9 +1,9 @@
 [tool]
-id = "com.thelightphone.app"
-label = "Light SDK Tool"
+id = "com.thelightphone.tuner"
+label = "Tuner"
 versionCode = 1
 versionName = "1.0"
-permissions = ["android.permission.INTERNET"]
-# change if you run this on an LP3!
-# serverPackage = "com.lightos"
+permissions = ["android.permission.RECORD_AUDIO"]
+# serverPackage is the LightOS host this tool talks to.
+# Emulator uses com.thelightphone.sdk.emulator; a real LP3 uses com.lightos
 serverPackage = "com.thelightphone.sdk.emulator"

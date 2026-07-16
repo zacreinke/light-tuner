@@ -41,6 +41,18 @@ class EmulatorApplication : Application() {
             }
             provideSdkSettings = { settings }
             permissionActivity = LightSdkPermissionActivity::class.java
+
+            // The server default grants the camera and audio-file reads; also
+            // allow the microphone so audio tools (e.g. the tuner) can capture on
+            // the emulator. RECORD_AUDIO is on the SDK's declarable-permission
+            // allowlist; this only widens what the host will actually grant.
+            androidPermissionAllowed = { _, permissionName ->
+                setOf(
+                    android.Manifest.permission.CAMERA,
+                    android.Manifest.permission.READ_MEDIA_AUDIO,
+                    android.Manifest.permission.RECORD_AUDIO,
+                ).contains(permissionName)
+            }
         }
 
         EmulatorHttpServer(this).start()
