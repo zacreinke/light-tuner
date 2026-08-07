@@ -1,9 +1,6 @@
 package com.thelightphone.sample
 
 import android.Manifest
-import android.media.AudioFormat
-import android.media.AudioRecord
-import android.media.MediaRecorder
 import android.util.Log
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -48,6 +45,10 @@ import com.thelightphone.sdk.LightScreen
 import com.thelightphone.sdk.LightViewModel
 import com.thelightphone.sdk.SealedLightActivity
 import com.thelightphone.sdk.SimpleLightScreen
+import com.thelightphone.sdk.audio.CaptureConfig
+import com.thelightphone.sdk.audio.DefaultLightAudio
+import com.thelightphone.sdk.audio.LightAudio
+import com.thelightphone.sdk.audio.MicSource
 import com.thelightphone.sdk.checkPermission
 import com.thelightphone.sdk.rememberPermissionRequestLauncher
 import com.thelightphone.sdk.shared.LightServiceMethod
@@ -62,6 +63,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -70,7 +74,7 @@ import kotlin.math.pow
 
 private const val TAG = "Tuner"
 
-class TunerViewModel : LightViewModel<Unit>() {
+class TunerViewModel(private val audio: LightAudio) : LightViewModel<Unit>() {
 
     enum class Mic { Unknown, NeedsPermission, Listening, Error }
 
@@ -80,6 +84,9 @@ class TunerViewModel : LightViewModel<Unit>() {
     // Latest detection, or null when the frame was too quiet / had no clear pitch.
     private val _reading = MutableStateFlow<TunerMath.Reading?>(null)
     val reading = _reading.asStateFlow()
+
+    /** Capture at the device's native rate so the mic path does no resampling. */
+    private val sampleRate = audio.capabilities.sampleRate.takeIf { it > 0 } ?: FALLBACK_SAMPLE_RATE
 
     private var captureJob: Job? = null
 
@@ -114,97 +121,113 @@ class TunerViewModel : LightViewModel<Unit>() {
 
     private fun start() {
         if (captureJob?.isActive == true) return
-        captureJob = viewModelScope.launch(Dispatchers.IO) { captureLoop() }
+        captureJob = viewModelScope.launch {
+            // Unprocessed bypasses the platform AGC / noise-suppression chain,
+            // which otherwise colours the very signal we are measuring. Not every
+            // device (nor the emulator) offers it, so fall back to the processed
+            // mic before giving up.
+            if (collectCapture(MicSource.Unprocessed)) return@launch
+            if (collectCapture(MicSource.Mic)) return@launch
+            _mic.value = Mic.Error
+        }
     }
 
     private fun stop() {
+        // Cancelling collection closes the capture flow, which stops the mic.
         captureJob?.cancel()
         captureJob = null
     }
 
-    private suspend fun captureLoop() {
-        val sampleRate = 44100
-        val window = 4096   // ~93 ms analysis window (accurate down to low E)
-        val hop = 2048      // ~46 ms between detections (snappy updates)
+    /**
+     * Collects mic buffers from [micSource] until cancelled, publishing a reading
+     * every [HOP] samples.
+     *
+     * @return false if capture could not start (or died) on this source, so the
+     *   caller can try another one.
+     */
+    private suspend fun collectCapture(micSource: MicSource): Boolean {
+        val detector = PitchDetector(sampleRate.toDouble())
+        val window = FloatArray(WINDOW)     // sliding window of recent samples
+        val recent = ArrayDeque<Double>()   // per-collection, no shared state
+        var sinceLastDetect = 0
+        var healthy = true
 
-        val minBuf = AudioRecord.getMinBufferSize(
-            sampleRate,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT,
+        val capture = audio.newCapture(
+            CaptureConfig(sampleRate = sampleRate, bufferFrames = HOP, source = micSource),
         )
-        val recorder = try {
-            AudioRecord(
-                MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                sampleRate,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                maxOf(minBuf, window * 2 * 2),
-            )
-        } catch (e: Exception) {
-            Log.e(TAG, "AudioRecord init failed", e)
-            null
-        }
-        if (recorder == null || recorder.state != AudioRecord.STATE_INITIALIZED) {
-            recorder?.release()
-            _mic.value = Mic.Error
+
+        capture.asFlow()
+            .transform { samples ->
+                // Buffer sizes are whatever the platform settles on, not
+                // necessarily HOP, so accumulate rather than assume.
+                appendSamples(window, samples)
+                sinceLastDetect += samples.size
+                if (sinceLastDetect < HOP) return@transform
+                sinceLastDetect = 0
+
+                val hz = detector.detect(window)
+                if (hz == null) {
+                    recent.clear()
+                    emit(null)
+                } else {
+                    emit(TunerMath.analyze(smooth(recent, hz)))
+                }
+            }
+            .flowOn(Dispatchers.Default)
+            .catch { cause ->
+                Log.e(TAG, "capture failed (source=$micSource)", cause)
+                healthy = false
+            }
+            .collect { _reading.value = it }
+
+        return healthy
+    }
+
+    /**
+     * Slides [window] left and appends [samples] (scaled to -1..1) at the end.
+     * The flow is conflated, so a slow frame drops buffers rather than lagging;
+     * that splices the window, which costs at most one detection.
+     */
+    private fun appendSamples(window: FloatArray, samples: ShortArray) {
+        val n = samples.size
+        if (n >= window.size) {
+            val start = n - window.size
+            for (i in window.indices) window[i] = samples[start + i] / 32768f
             return
         }
-
-        val detector = PitchDetector(sampleRate.toDouble())
-        val buffer = FloatArray(window)     // sliding window of recent samples
-        val chunk = ShortArray(hop)
-        val recent = ArrayDeque<Double>()   // per-loop, no shared state
-
-        try {
-            recorder.startRecording()
-            while (currentCoroutineIsActive()) {
-                var read = 0
-                while (read < hop) {
-                    val n = recorder.read(chunk, read, hop - read)
-                    if (n <= 0) break
-                    read += n
-                }
-                if (read < hop) continue
-
-                // Slide the window and append the new chunk.
-                System.arraycopy(buffer, hop, buffer, 0, window - hop)
-                for (i in 0 until hop) buffer[window - hop + i] = chunk[i] / 32768f
-
-                val hz = detector.detect(buffer)
-                _reading.value = hz?.let { TunerMath.analyze(smooth(recent, it)) }
-                if (hz == null) recent.clear()
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "capture loop error", e)
-            _mic.value = Mic.Error
-        } finally {
-            try {
-                recorder.stop()
-            } catch (_: Exception) {
-            }
-            recorder.release()
-        }
+        System.arraycopy(window, n, window, 0, window.size - n)
+        val offset = window.size - n
+        for (i in 0 until n) window[offset + i] = samples[i] / 32768f
     }
 
     /** Median of the last few detections — steadies the cents readout. The
-     *  deque is owned by the calling loop, so there is no cross-thread sharing. */
+     *  deque is owned by the calling collection, so there is no cross-thread sharing. */
     private fun smooth(recent: ArrayDeque<Double>, hz: Double): Double {
         recent.addLast(hz)
         while (recent.size > 3) recent.removeFirst()
         return recent.sorted()[recent.size / 2]
     }
 
-    private fun currentCoroutineIsActive(): Boolean = captureJob?.isActive ?: false
+    private companion object {
+        /** ~85 ms analysis window at 48 kHz — accurate down to a low E. */
+        const val WINDOW = 4096
+
+        /** ~43 ms between detections at 48 kHz — snappy updates. */
+        const val HOP = 2048
+
+        /** Used only when the device reports no native rate. */
+        const val FALLBACK_SAMPLE_RATE = 48_000
+    }
 }
 
 @InitialScreen
-class TunerScreen(sealedActivity: SealedLightActivity) :
+class TunerScreen(private val sealedActivity: SealedLightActivity) :
     LightScreen<Unit, TunerViewModel>(sealedActivity) {
 
     override val viewModelClass: Class<TunerViewModel>
         get() = TunerViewModel::class.java
 
-    override fun createViewModel() = TunerViewModel()
+    override fun createViewModel() = TunerViewModel(DefaultLightAudio(sealedActivity))
 
     @Composable
     override fun Content() {
@@ -360,7 +383,7 @@ private fun StrobeTuner(reading: TunerMath.Reading?) {
     when {
         !showStatus -> { word = ""; leftIcon = null; rightIcon = null }
         locked -> { word = "in tune"; leftIcon = "✓"; rightIcon = null }
-        current!!.cents < 0 -> { word = "flat"; leftIcon = null; rightIcon = "▸" }  // tighten →
+        current.cents < 0 -> { word = "flat"; leftIcon = null; rightIcon = "▸" }  // tighten →
         else -> { word = "sharp"; leftIcon = "◂"; rightIcon = null }                 // ← loosen
     }
     Box(modifier = Modifier.fillMaxWidth().height(44.dp), contentAlignment = Alignment.Center) {
