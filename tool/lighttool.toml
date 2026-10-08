@@ -4,6 +4,7 @@ label = "Tuner"
 versionCode = 1
 versionName = "1.0.0"
 permissions = ["android.permission.RECORD_AUDIO"]
+capabilities = []
 # serverPackage is the LightOS host this tool talks to.
 # Emulator uses com.thelightphone.sdk.emulator; a real LP3 uses com.lightos
 serverPackage = "com.thelightphone.sdk.emulator"
