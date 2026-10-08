@@ -1,3 +1,4 @@
+import java.util.Properties
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -35,6 +36,25 @@ android {
             enableV3Signing = true
             enableV4Signing = true
         }
+        // Personal signing key, configured in local.properties (never committed):
+        //   tool.signing.store=/path/to/key.jks
+        //   tool.signing.alias=alias
+        //   tool.signing.passFile=/path/to/password-file
+        // The bundled lightsdk-dev key is public, so it's unsafe to trust on a real phone.
+        val localProps = Properties().apply {
+            rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
+        }
+        localProps.getProperty("tool.signing.store")?.let { store ->
+            val pass = file(localProps.getProperty("tool.signing.passFile")).readText().trim()
+            create("personal") {
+                storeFile = file(store)
+                storePassword = pass
+                keyAlias = localProps.getProperty("tool.signing.alias")
+                keyPassword = pass
+                enableV3Signing = true
+                enableV4Signing = true
+            }
+        }
     }
 
     defaultConfig {
@@ -46,7 +66,7 @@ android {
 
     buildTypes {
         debug {
-            signingConfig = signingConfigs.getByName("lightsdkDev")
+            signingConfig = signingConfigs.findByName("personal") ?: signingConfigs.getByName("lightsdkDev")
         }
         release {
             isMinifyEnabled = true
