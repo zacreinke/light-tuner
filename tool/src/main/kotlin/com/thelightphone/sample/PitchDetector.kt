@@ -16,7 +16,11 @@ import kotlin.math.sqrt
  * @param maxFrequency highest pitch to look for (Hz) — 500 Hz covers a high E
  *   fretted well up the neck
  * @param rmsThreshold minimum signal RMS (0..1) before we bother analyzing;
- *   gates out silence/room noise
+ *   gates out silence/room noise. Calibrated against the *unprocessed* mic,
+ *   which applies no automatic gain: a plucked string measures ~5e-3 where the
+ *   idle noise floor sits near 5e-4. The clarity gate below is what actually
+ *   rejects noise, so this only needs to clear the noise floor — set it too
+ *   high and quiet strings are silently discarded.
  * @param clarityThreshold minimum NSDF peak value (0..1) to accept a pitch;
  *   a clean tone peaks near 1.0
  */
@@ -24,7 +28,7 @@ class PitchDetector(
     private val sampleRate: Double,
     private val minFrequency: Double = 60.0,
     private val maxFrequency: Double = 500.0,
-    private val rmsThreshold: Double = 0.012,
+    private val rmsThreshold: Double = 0.0015,
     private val clarityThreshold: Double = 0.6,
 ) {
     /** Fraction of the strongest peak a candidate must reach to be chosen. */
