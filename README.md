@@ -1,3 +1,44 @@
+# Tuner for the Light Phone III
+
+A chromatic strobe tuner for LightOS, built with the [Light SDK](https://github.com/lightphone/light-sdk).
+This repo is a fork of the SDK; the tool lives in [`tool/`](tool/).
+
+- **Strobe display.** The note name sits between two brackets. Below it, bars drift right when you're flat and left when you're sharp, faster the further off you are.
+- **Honest lock.** The bars freeze and the brackets light up only within ±1 cent.
+- **Guitar-aware.** Detects 60–500 Hz, which covers a guitar in standard tuning, open strings up to high frets. Any note works, not just open strings.
+- **Offline.** No network calls, no analytics, nothing stored. Audio is analyzed in memory and thrown away.
+
+## Permissions
+
+Tuner declares one permission in [`tool/lighttool.toml`](tool/lighttool.toml): `RECORD_AUDIO`, which LightOS asks you to approve the first time.
+The built APK lists a few more (`INTERNET`, `CAMERA`, `WAKE_LOCK`, …). Those come from the Light SDK's own libraries and are present in every SDK-built tool. Tuner doesn't use them.
+
+## How it works
+
+| File | What it does |
+|------|--------------|
+| [`PitchDetector.kt`](tool/src/main/kotlin/io/github/zacreinke/tuner/PitchDetector.kt) | McLeod pitch method (normalized square difference function) in pure Kotlin, with a loudness gate and a clarity gate to reject noise |
+| [`TunerMath.kt`](tool/src/main/kotlin/io/github/zacreinke/tuner/TunerMath.kt) | Frequency → nearest note and cents offset, plus nearest standard-tuning string |
+| [`TunerScreen.kt`](tool/src/main/kotlin/io/github/zacreinke/tuner/TunerScreen.kt) | Mic capture through the SDK's `LightAudioCapture`, and the strobe UI |
+| [`TunerDspTest.kt`](tool/src/test/kotlin/io/github/zacreinke/tuner/TunerDspTest.kt) | Unit tests: synthesized tones for all six open strings must be detected within 3 cents |
+
+## Building
+
+```sh
+./gradlew :tool:testDebugUnitTest      # DSP tests
+./gradlew :tool:assembleDebug          # for a Light Phone III (serverPackage com.lightos)
+```
+
+To run on the [LightOS emulator](docs/system_app), set `serverPackage = "com.thelightphone.sdk.emulator"` in `tool/lighttool.toml` and build with `-DlightSdk.allowAltServerPackage=true`.
+
+## License
+
+MIT, same as the Light SDK. See [LICENSE](LICENSE).
+
+---
+
+*Everything below is the upstream Light SDK README.*
+
 # light-sdk
 or: a tool for building Tools
 

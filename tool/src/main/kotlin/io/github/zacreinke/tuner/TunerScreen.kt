@@ -1,4 +1,4 @@
-package com.thelightphone.sample
+package io.github.zacreinke.tuner
 
 import android.Manifest
 import android.util.Log
