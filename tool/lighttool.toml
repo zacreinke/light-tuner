@@ -1,8 +1,8 @@
 [tool]
 id = "io.github.zacreinke.tuner"
 label = "Tuner"
-versionCode = 1
-versionName = "1.0.0"
+versionCode = 2
+versionName = "1.0.1"
 permissions = ["android.permission.RECORD_AUDIO"]
 capabilities = []
 # for the LightOS emulator, use the line below and build with -DlightSdk.allowAltServerPackage=true
